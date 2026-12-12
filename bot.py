@@ -1,22 +1,29 @@
-import os
 import time
 import json
 import random
 import re
 import html
 import requests
+import threading
+from flask import Flask
 from playwright.sync_api import sync_playwright
 
-# ================= AYARLAR =================
-TELEGRAM_TOKEN = os.environ.get("8758649224:AAGa30dT9RbLvL7BIR7jq1nMfPn6N23zLMY", "BURAYA_TOKEN_YAZ")
-TELEGRAM_CHAT_ID = os.environ.get("-1005658571259") # YENİ GRUP ID'SI
-FORUM_USER = os.environ.get("FORUM_USER", "Makalegodon78")
-FORUM_PASS = os.environ.get("FORUM_PASS", "Pralogorad12321")
+# ================= AYARLAR (SABİT) =================
+TELEGRAM_TOKEN = "8758649224:AAGa30dT9RbLvL7BIR7jq1nMfPn6N23zLMY"
+TELEGRAM_CHAT_ID = "-1005658571259"
+FORUM_USER = "Makalegodon78"
+FORUM_PASS = "Pralogorad12321"
 
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
 SEEN_FILE = "gorulen_kartlar.json"
-# ===========================================
+# ===================================================
+
+# Render'ın "Port yok" hatasını çözmek için sahte web sunucusu
+app = Flask('')
+@app.route('/')
+def home(): return "Bot 7/24 Aktif!"
+def run_flask(): app.run(host='0.0.0.0', port=10000) # Render genelde 10000 kullanır
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -31,17 +38,35 @@ def check_threads():
     global seen_posts
     
     with sync_playwright() as p:
-        print("[*] Chrome başlatılıyor...")
-        # Render'da ekran olmadığı için headless=True ve gerekli argümanlar
+        print("[*] Chrome başlatılıyor (Düşük RAM Modu)...")
+        # --single-process ve --no-zygote RAM kullanımını ciddi düşürür
         browser = p.chromium.launch(
             headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"]
+            args=[
+                "--no-sandbox", 
+                "--disable-dev-shm-usage", 
+                "--disable-gpu",
+                "--single-process",
+                "--no-zygote",
+                "--disable-blink-features=AutomationControlled"
+            ]
         )
-        page = browser.new_page()
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
+        page = context.new_page()
+
+        # RESİM VE CSS ENGELLEYİCİ (RAM tasarrufu için)
+        def block_resources(route):
+            if route.request.resource_type in ["image", "media", "font", "stylesheet"]:
+                route.abort()
+            else:
+                route.continue_()
+        page.route("**/*", block_resources)
 
         try:
             print("[*] Giriş yapılıyor...")
-            page.goto(f"{BASE_URL}/login/", timeout=60000)
+            page.goto(f"{BASE_URL}/login/", timeout=60000, wait_until="domcontentloaded")
             time.sleep(3)
             page.fill('input[name="login"]', FORUM_USER)
             page.fill('input[name="password"]', FORUM_PASS)
@@ -52,34 +77,25 @@ def check_threads():
             time.sleep(5)
 
             print("[*] Konu listesine gidiliyor...")
-            page.goto(TARGET_URL, timeout=60000)
+            page.goto(TARGET_URL, timeout=60000, wait_until="domcontentloaded")
             time.sleep(3)
 
             thread_links = page.locator('div.structItem-title a').all()
             
-            if len(seen_posts) == 0:
-                print("[*] İlk çalıştırma, mevcut konular hafızaya alınıyor...")
-                for link in thread_links:
-                    href = link.get_attribute('href')
-                    if href:
-                        full_url = BASE_URL + href if href.startswith('/') else href
-                        seen_posts.append(full_url)
-                with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
-                print(f"[+] {len(seen_posts)} konu kaydedildi. Sadece yeniler beklenecek.")
-                browser.close()
-                return
-
             new_found = False
+            
             for link in thread_links:
                 try:
                     title = link.inner_text().strip()
                     href = link.get_attribute('href')
-                    if not href or "Rules" in title or "MUST READ" in title: continue
-                    full_url = BASE_URL + href if href.startswith('/') else href
-                    if full_url in seen_posts: continue
                     
-                    print(f"[*] Yeni konu: {title}")
-                    page.goto(full_url, timeout=60000)
+                    if not href: continue
+                    if "Rules" in title or "MUST READ" in title: continue
+                        
+                    full_url = BASE_URL + href if href.startswith('/') else href
+                        
+                    print(f"[*] Konu açılıyor: {title}")
+                    page.goto(full_url, timeout=60000, wait_until="domcontentloaded")
                     time.sleep(2)
                     
                     try:
@@ -90,41 +106,54 @@ def check_threads():
                         card_content = ""
 
                     if re.search(r'\d{12,19}', card_content) or "CVV" in card_content.upper():
-                        clean = '\n'.join([l for l in card_content.split('\n') if l.strip()])
-                        escaped = html.escape(clean[:1500])
-                        send_telegram(f"💳 <b>Card</b>\n\n<pre>{escaped}</pre>")
-                        print("    -> Gönderildi.")
-                        seen_posts.append(full_url)
-                        with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                        clean_content = '\n'.join([line for line in card_content.split('\n') if line.strip()])
+                        escaped_content = html.escape(clean_content[:1500])
+                        
+                        msg = f"💳 <b>Card</b>\n\n<pre>{escaped_content}</pre>"
+                        send_telegram(msg)
+                        print(f"    -> Telegram'a Gönderildi")
+                        
+                        if full_url not in seen_posts:
+                            seen_posts.append(full_url)
+                            with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                         new_found = True
                     else:
-                        seen_posts.append(full_url)
-                        with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                        if full_url not in seen_posts:
+                            seen_posts.append(full_url)
+                            with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                         
-                    page.goto(TARGET_URL, timeout=60000)
+                    page.goto(TARGET_URL, timeout=60000, wait_until="domcontentloaded")
                     time.sleep(random.uniform(4, 7))
+                    
                 except Exception as e:
                     print(f"    -> Hata: {e}")
-                    page.goto(TARGET_URL, timeout=60000)
+                    page.goto(TARGET_URL, timeout=60000, wait_until="domcontentloaded")
                     time.sleep(3)
             
             if not new_found:
-                print("[*] Yeni konu yok.")
+                print("[*] Taranacak kart bulunamadı.")
+
         except Exception as e:
             print(f"Genel Hata: {e}")
         finally:
             browser.close()
 
 if __name__ == "__main__":
-    if os.path.exists(SEEN_FILE):
-        with open(SEEN_FILE, 'r') as f: seen_posts = json.load(f)
-    else: seen_posts = []
+    if not os.path.exists(SEEN_FILE):
+        with open(SEEN_FILE, 'w') as f: json.dump([], f)
+        
+    with open(SEEN_FILE, 'r') as f: 
+        seen_posts = json.load(f)
 
-    print("[*] Bot Başladı.")
+    # Flask'ı arka planda başlat (Port hatasını çözer)
+    threading.Thread(target=run_flask).start()
+    print("[*] Web sunucusu başlatıldı (Port açıldı).")
+
+    print("[*] Bot Başladı. İlk kontrol yapılıyor...")
     while True:
         try:
             check_threads()
         except Exception as e:
             print(f"Döngü Hatası: {e}")
-        print("[*] 60 saniye bekleniyor...")
+        print("[*] Kontrol bitti. 60 saniye bekleniyor...")
         time.sleep(60)
