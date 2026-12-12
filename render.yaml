@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: heisenberg-bot
+    env: python
+    plan: free
+    region: frankfurt
+    buildCommand: |
+      pip install -r requirements.txt
+      PLAYWRIGHT_BROWSERS_PATH=./.playwright playwright install chromium
+    startCommand: python bot.py
+    envVars:
+      - key: PLAYWRIGHT_BROWSERS_PATH
+        value: ./.playwright
+      - key: TELEGRAM_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        value: "-1001234567890" # YENİ GRUP ID'NI BURAYA YAZ
+      - key: FORUM_USER
+        value: "Makalegodon78"
+      - key: FORUM_PASS
+        value: "Pralogorad12321"
