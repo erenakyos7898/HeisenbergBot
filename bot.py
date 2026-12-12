@@ -24,7 +24,6 @@ app = Flask('')
 @app.route('/')
 def home(): return "Bot Aktif!"
 def run_flask(): 
-    # Render'ın atadığı portu kullan, yoksa 10000 kullan
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
 
