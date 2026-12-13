@@ -49,7 +49,6 @@ def process_forum():
             context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
             
-            # Resim ve reklamları engelle
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
@@ -83,14 +82,13 @@ def process_forum():
                         
                     print(f"[*] Yeni Konu: {title}", flush=True)
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
-                    time.sleep(2) # Biraz daha bekle, sayfa tam otursun
+                    time.sleep(1.5)
                     
                     if "Your name or email address" in page.content():
                         seen_posts.append(full_url) 
                         with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                         continue
 
-                    # İçerik kutusunu (bbWrapper) bulmaya çalış
                     card_content = ""
                     try:
                         element = page.locator("div.bbWrapper").first
@@ -99,24 +97,27 @@ def process_forum():
                     except:
                         pass
                     
-                    # Eğer bbWrapper bulunamazsa tüm sayfayı al
                     if not card_content:
                         card_content = page.locator("body").inner_text(timeout=5000)
 
-                    # SADECE KART TERİMLERİNİ ARA
-                    lines = card_content.split('\n')
-                    card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp:|SSN|Full Name|Amex|Visa|Master)', l, re.I)]
-                    
-                    if card_lines and len(card_lines) > 1: # En az 2 satır varsa karttır
-                        content = "\n".join(card_lines)[:1500]
-                        msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content)}</pre>"
+                    # GELİŞMİŞ KART YAKALAMA (Kelime aramaz, format arar)
+                    # 13-19 haneli sayı VEYA | işaretiyle ayrılmış kart formatı VEYA klasik kelimeler
+                    is_card = False
+                    if re.search(r'\d{13,19}', card_content): is_card = True
+                    if re.search(r'\d+\|\d+\|\d+', card_content): is_card = True
+                    if re.search(r'(CardNum|CVV|CardExp)', card_content, re.I): is_card = True
+
+                    if is_card:
+                        # Sadece kartın olduğu satırları al (sayfadaki gereksiz yazıları temizle)
+                        lines = card_content.split('\n')
+                        card_lines = [l.strip() for l in lines if re.search(r'\d{5,}', l) or "CVV" in l.upper() or "Card" in l]
+                        content = "\n".join(card_lines) if card_lines else card_content
+                        
+                        msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
                         send_telegram(msg)
                         print(f"    -> Telegram'a Gönderildi", flush=True)
                     else:
-                        print(f"    -> Kart bulunamadı. Sayfa içeriği Telegram'a atılıyor (Debug).", flush=True)
-                        # KART BULAMAZSA SAYFANIN İLK 500 KARAKTERİNİ AT (Neyi okuduğunu görelim)
-                        debug_msg = f"⚠️ <b>Debug (Kart Bulunamadı)</b>\nKonu: {title}\n\n<pre>{html.escape(card_content[:500])}</pre>"
-                        send_telegram(debug_msg)
+                        print(f"    -> Kart bulunamadı (Atlandı).", flush=True)
                     
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
