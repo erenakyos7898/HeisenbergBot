@@ -21,7 +21,7 @@ SEEN_FILE = "gorulen_kartlar.json"
 
 app = Flask('')
 @app.route('/')
-def home(): return "Bot 7/24 Aktif!"
+def home(): return "Bot Aktif!"
 def run_flask(): 
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
@@ -49,29 +49,24 @@ def process_forum():
             context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
             
-            # Resim ve reklamları engelle (Hız için)
+            # Resim ve reklamları engelle
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
             page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
             page.fill('input[name="login"]', FORUM_USER)
             page.fill('input[name="password"]', FORUM_PASS)
-            try:
-                page.click('button:has-text("Log in")', timeout=3000)
-            except:
-                page.keyboard.press("Enter")
-            
-            time.sleep(4) # Giriş yapması için bekle
+            try: page.click('button:has-text("Log in")', timeout=3000)
+            except: page.keyboard.press("Enter")
+            time.sleep(4) 
 
-            # GİRİŞ KONTROLÜ
             if "Your name or email address" in page.content() or "/login/" in page.url:
-                print("[!] Giriş yapılamadı! (Şifre yanlış veya Cloudflare engeli)", flush=True)
-                send_telegram("❌ Bot foruma giriş yapamadı! Lütfen şifreyi veya siteyi kontrol edin.")
+                print("[!] Giriş yapılamadı!", flush=True)
+                send_telegram("❌ Bot foruma giriş yapamadı!")
                 browser.close()
                 return
 
             print("[+] Giriş Başarılı.", flush=True)
-            print("[*] Konu listesi kontrol ediliyor...", flush=True)
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
@@ -88,34 +83,43 @@ def process_forum():
                         
                     print(f"[*] Yeni Konu: {title}", flush=True)
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
-                    time.sleep(1) 
+                    time.sleep(2) # Biraz daha bekle, sayfa tam otursun
                     
-                    # Konu içinde oturum düştüyse atla
                     if "Your name or email address" in page.content():
-                        print("[-] Konu içinde oturum düştü. Atlanıyor.", flush=True)
                         seen_posts.append(full_url) 
                         with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                         continue
 
-                    # Sayfadaki tüm yazıyı al
-                    page_text = page.locator("body").inner_text(timeout=5000)
+                    # İçerik kutusunu (bbWrapper) bulmaya çalış
+                    card_content = ""
+                    try:
+                        element = page.locator("div.bbWrapper").first
+                        if element.count() > 0:
+                            card_content = element.inner_text(timeout=3000).strip()
+                    except:
+                        pass
                     
-                    # SADECE KART TERİMLERİNİ ARA (Address ve Zip çıkarıldı)
-                    lines = page_text.split('\n')
-                    card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp:|SSN|Full Name)', l, re.I)]
+                    # Eğer bbWrapper bulunamazsa tüm sayfayı al
+                    if not card_content:
+                        card_content = page.locator("body").inner_text(timeout=5000)
+
+                    # SADECE KART TERİMLERİNİ ARA
+                    lines = card_content.split('\n')
+                    card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp:|SSN|Full Name|Amex|Visa|Master)', l, re.I)]
                     
-                    if card_lines:
+                    if card_lines and len(card_lines) > 1: # En az 2 satır varsa karttır
                         content = "\n".join(card_lines)[:1500]
                         msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content)}</pre>"
                         send_telegram(msg)
                         print(f"    -> Telegram'a Gönderildi", flush=True)
                     else:
-                        print(f"    -> Kart bilgisi bulunamadı (Atlandı).", flush=True)
+                        print(f"    -> Kart bulunamadı. Sayfa içeriği Telegram'a atılıyor (Debug).", flush=True)
+                        # KART BULAMAZSA SAYFANIN İLK 500 KARAKTERİNİ AT (Neyi okuduğunu görelim)
+                        debug_msg = f"⚠️ <b>Debug (Kart Bulunamadı)</b>\nKonu: {title}\n\n<pre>{html.escape(card_content[:500])}</pre>"
+                        send_telegram(debug_msg)
                     
-                    # Hafızaya ekle
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
-                    
                     time.sleep(1)
                     
                 except Exception as e:
@@ -125,7 +129,7 @@ def process_forum():
             
             print("[*] Tarama bitti.", flush=True)
         except Exception as e:
-            print(f"[!] Genel Hata: {e}", flush=True)
+            print(f"[!] Hata: {e}", flush=True)
         finally:
             if browser:
                 browser.close()
@@ -137,7 +141,7 @@ if __name__ == "__main__":
         seen_posts = json.load(f)
 
     threading.Thread(target=run_flask).start()
-    print("[*] Bot Başladı. 7/24 Aktif.", flush=True)
+    print("[*] Bot Başladı.", flush=True)
     
     while True:
         try:
