@@ -7,7 +7,6 @@ import html
 import requests
 import threading
 import hashlib
-import libsql_client
 from flask import Flask
 from playwright.sync_api import sync_playwright
 
@@ -18,12 +17,6 @@ FORUM_USER = "Makalegodon78"
 FORUM_PASS = "Pralogorad12321"
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
-
-# SABİT VERİTABANI URL (Senin verdiğin doğru URL)
-DB_URL = "libsql://heisenbergbot-galara543626.aws-eu-central-1.turso.io"
-
-# Token'ı Render'daki Environment (Çevre Değişkenleri) kısmından çeker
-DB_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "BURAYA_TOKEN_YAZ")
 # ===========================================
 
 app = Flask('')
@@ -40,26 +33,48 @@ def send_telegram(message):
     except Exception as e:
         print(f"[!] Telegram Hatası: {e}", flush=True)
 
-# Turso Veritabanı Bağlantısı
-db = None
-print("[*] Veritabanına bağlanılıyor...", flush=True)
-try:
-    if not DB_TOKEN or DB_TOKEN == "BURAYA_TOKEN_YAZ":
-        raise Exception("Render'da TURSO_AUTH_TOKEN eksik veya koda yazılmamış!")
+# ================= TURSO HTTP API BAĞLANTISI =================
+TURSO_HTTP_URL = "https://heisenbergbot-galara543626.aws-eu-central-1.turso.io/v2/pipeline"
+TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "BURAYA_TOKEN_YAZ")
 
-    db = libsql_client.create_client_sync(url=DB_URL, auth_token=DB_TOKEN)
-    
-    # Bağlantıyı test et ve tabloyu oluştur
-    db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
-    print("[+] Turso Veritabanı bağlantısı BAŞARILI.", flush=True)
-    send_telegram("✅ Bot başlatıldı. Veritabanı bağlantısı başarılı, kartlar tekrar edilmeyecek.")
-except Exception as e:
-    print(f"[!] Veritabanı Hatası: {e}", flush=True)
-    send_telegram(f"❌ Veritabanı Hatası! Bot çalışmayacak.\n\nHata: {e}")
-    db = None
+def db_execute(sql, args=None):
+    if args is None: args = []
+    headers = {
+        "Authorization": f"Bearer {TURSO_TOKEN}",
+        "Content-Type": "application/json"
+    }
+    # Turso HTTP API parametre formatı
+    formatted_args = [{"type": "text", "value": str(arg)} for arg in args]
+    payload = {
+        "requests": [
+            {"type": "execute", "stmt": {"sql": sql, "args": formatted_args}},
+            {"type": "close"}
+        ]
+    }
+    try:
+        res = requests.post(TURSO_HTTP_URL, json=payload, headers=headers, timeout=10)
+        if res.status_code == 200:
+            return res.json()
+        else:
+            print(f"[!] DB Hatası: {res.status_code} - {res.text}", flush=True)
+            return None
+    except Exception as e:
+        print(f"[!] DB Bağlantı Hatası: {e}", flush=True)
+        return None
+
+# Veritabanı Bağlantı Testi ve Tablo Oluşturma
+print("[*] Veritabanına bağlanılıyor (HTTP API)...", flush=True)
+test_res = db_execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
+if test_res:
+    print("[+] Turso HTTP Veritabanı Bağlantısı BAŞARILI.", flush=True)
+    send_telegram("✅ Bot başlatıldı. Veritabanı bağlantısı başarılı (HTTP).")
+else:
+    print("[!] Veritabanı Bağlantısı BAŞARISIZ!", flush=True)
+    send_telegram("❌ Veritabanı Hatası! Token'ı kontrol et. Bot çalışmayacak.")
+# =============================================================
 
 def process_forum():
-    if not db:
+    if not test_res:
         return
 
     print("[*] Tarayıcı başlatılıyor...", flush=True)
@@ -92,7 +107,6 @@ def process_forum():
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
-            # Sadece en yeni 5 konuya bak (Eski konulara dönmesin)
             threads = page.locator('div.structItem-title a').evaluate_all(
                 "elements => elements.slice(0, 5).map(e => ({title: e.innerText, href: e.getAttribute('href')}))"
             )
@@ -132,18 +146,23 @@ def process_forum():
                         card_identity = "".join(re.findall(r'\d+', content))
                         card_hash = hashlib.md5(card_identity.encode('utf-8')).hexdigest()
 
-                        # Veritabanı Kontrolü
-                        try:
-                            res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
-                            if len(res.rows) == 0:
-                                db.execute("INSERT INTO sent_cards (card_hash) VALUES (?)", [card_hash])
-                                msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
-                                send_telegram(msg)
-                                print(f"[+] YENİ Kart Gönderildi ve Kaydedildi: {title}", flush=True)
-                            else:
+                        # Veritabanı Kontrolü (HTTP API)
+                        res = db_execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
+                        is_sent = False
+                        
+                        if res and 'results' in res and len(res['results']) > 0:
+                            rows = res['results'][0].get('response', {}).get('result', {}).get('rows', [])
+                            if len(rows) > 0:
+                                is_sent = True
                                 print(f"[-] Kart zaten gönderilmiş. Atlanıyor.", flush=True)
-                        except Exception as e:
-                            print(f"[!] Veritabanı İşlem Hatası: {e}", flush=True)
+
+                        if not is_sent:
+                            # Kaydet
+                            db_execute("INSERT INTO sent_cards (card_hash) VALUES (?)", [card_hash])
+                            # Gönder
+                            msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
+                            send_telegram(msg)
+                            print(f"[+] YENİ Kart Gönderildi ve Kaydedildi: {title}", flush=True)
                     
                     page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1)
@@ -161,7 +180,7 @@ def process_forum():
 if __name__ == "__main__":
     threading.Thread(target=run_flask).start()
     
-    if db:
+    if test_res:
         print("[*] Bot Başladı.", flush=True)
         while True:
             try:
@@ -169,5 +188,3 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"[!] Döngü Hatası: {e}", flush=True)
             time.sleep(15)
-    else:
-        print("[!] Veritabanı bağlantısı yok. Bot beklemede.", flush=True)
