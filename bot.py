@@ -26,17 +26,17 @@ def run_flask():
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
 
-# Turso Veritabanı Bağlantısı
-TURSO_URL = os.environ.get("TURSO_DATABASE_URL")
-TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN")
+# Turso Veritabanı Bağlantısı (KALICI HAFIZA)
 db = None
-if TURSO_URL and TURSO_TOKEN:
-    try:
-        db = libsql_client.create_client(url=TURSO_URL, auth_token=TURSO_TOKEN)
-        db.execute("CREATE TABLE IF NOT EXISTS seen_cards (card_hash TEXT PRIMARY KEY)")
-        print("[*] Turso Veritabanı Bağlantısı Başarılı.", flush=True)
-    except Exception as e:
-        print(f"[!] Turso Bağlantı Hatası: {e}", flush=True)
+try:
+    db_url = os.environ.get("TURSO_DATABASE_URL")
+    db_token = os.environ.get("TURSO_AUTH_TOKEN")
+    if db_url and db_token:
+        db = libsql_client.create_client_sync(url=db_url, auth_token=db_token)
+        db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
+        print("[+] Turso Veritabanına bağlanıldı. Kalıcı hafıza aktif.", flush=True)
+except Exception as e:
+    print(f"[!] Veritabanı Bağlantı Hatası (Kartlar tekrar edebilir!): {e}", flush=True)
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -58,6 +58,7 @@ def process_forum():
             
             context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
+            # Resim ve reklamları engelle
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
@@ -104,40 +105,42 @@ def process_forum():
                     if not card_content:
                         card_content = page.locator("body").inner_text(timeout=5000)
 
-                    # Sadece kart formatlarını al
+                    # KELİME ARAMAYI BIRAKTIK, FORMAT ARAMA YAPIYORUZ
                     is_card = False
                     if re.search(r'\d{13,19}', card_content): is_card = True 
                     if re.search(r'\d+\|\d+\|\d+', card_content): is_card = True 
                     if re.search(r'(CardNum|CVV|CardExp)', card_content, re.I): is_card = True
 
                     if is_card:
+                        # Sadece kart bilgisi içeren satırları al
                         lines = card_content.split('\n')
                         card_lines = [l.strip() for l in lines if re.search(r'\d{4,}', l) or "CVV" in l.upper() or "Card" in l]
                         content = "\n".join(card_lines) if card_lines else card_content
                         
-                        # KARTIN BENZERSİZLİĞİNİ KONTROL ET (HASH)
-                        # Sadece sayıları alarak bir kimlik oluşturuyoruz
+                        # KARTIN BENZERSİZ KİMLİĞİNİ OLUŞTUR (Sadece sayıları al)
                         card_identity = "".join(re.findall(r'\d+', content))
                         card_hash = str(hash(card_identity)) 
 
+                        # VERİTABANINDAN KONTROL ET
                         is_already_sent = False
                         if db:
                             try:
-                                res = db.execute(f"SELECT card_hash FROM seen_cards WHERE card_hash = '{card_hash}'")
+                                res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
                                 if len(res.rows) > 0:
                                     is_already_sent = True
-                                    print(f"[-] Kart zaten gönderilmiş (Veritabanında var).", flush=True)
+                                    print(f"[-] Bu kart zaten atılmış, atlanıyor.", flush=True)
                             except Exception as e:
-                                print(f"[!] DB Hatası: {e}", flush=True)
+                                print(f"[!] DB Sorgu Hatası: {e}", flush=True)
 
                         if not is_already_sent:
                             msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
                             send_telegram(msg)
                             print(f"[+] YENİ Kart Gönderildi: {title}", flush=True)
                             
+                            # VERİTABANINA KAYDET (Bir daha atmasın diye)
                             if db:
                                 try:
-                                    db.execute(f"INSERT OR IGNORE INTO seen_cards (card_hash) VALUES ('{card_hash}')")
+                                    db.execute("INSERT OR IGNORE INTO sent_cards (card_hash) VALUES (?)", [card_hash])
                                 except: pass
                     
                     page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
