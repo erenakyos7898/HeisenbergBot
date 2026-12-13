@@ -18,6 +18,12 @@ FORUM_USER = "Makalegodon78"
 FORUM_PASS = "Pralogorad12321"
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
+
+# SABİT VERİTABANI URL (Senin verdiğin doğru URL)
+DB_URL = "libsql://heisenbergbot-galara543626.aws-eu-central-1.turso.io"
+
+# Token'ı Render'daki Environment (Çevre Değişkenleri) kısmından çeker
+DB_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "BURAYA_TOKEN_YAZ")
 # ===========================================
 
 app = Flask('')
@@ -34,24 +40,22 @@ def send_telegram(message):
     except Exception as e:
         print(f"[!] Telegram Hatası: {e}", flush=True)
 
-# Turso Veritabanı Bağlantısı ve Test
+# Turso Veritabanı Bağlantısı
 db = None
 print("[*] Veritabanına bağlanılıyor...", flush=True)
 try:
-    db_url = os.environ.get("TURSO_DATABASE_URL")
-    db_token = os.environ.get("TURSO_AUTH_TOKEN")
-    
-    if not db_url or not db_token:
-        raise Exception("Render'da TURSO_DATABASE_URL veya TURSO_AUTH_TOKEN eksik!")
+    if not DB_TOKEN or DB_TOKEN == "BURAYA_TOKEN_YAZ":
+        raise Exception("Render'da TURSO_AUTH_TOKEN eksik veya koda yazılmamış!")
 
-    db = libsql_client.create_client_sync(url=db_url, auth_token=db_token)
-    # Bağlantıyı test et
+    db = libsql_client.create_client_sync(url=DB_URL, auth_token=DB_TOKEN)
+    
+    # Bağlantıyı test et ve tabloyu oluştur
     db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
-    print("[+] Turso Veritabanı bağlantısı BAŞARILI. Tablo hazır.", flush=True)
-    send_telegram("✅ Bot başlatıldı. Veritabanı bağlantısı başarılı, kalıcı hafıza aktif.")
+    print("[+] Turso Veritabanı bağlantısı BAŞARILI.", flush=True)
+    send_telegram("✅ Bot başlatıldı. Veritabanı bağlantısı başarılı, kartlar tekrar edilmeyecek.")
 except Exception as e:
     print(f"[!] Veritabanı Hatası: {e}", flush=True)
-    send_telegram(f"❌ Veritabanı Hatası! Bot çalışmayacak. Lütfen Render'daki Environment (Token/URL) bilgilerini kontrol et.\n\nHata: {e}")
+    send_telegram(f"❌ Veritabanı Hatası! Bot çalışmayacak.\n\nHata: {e}")
     db = None
 
 def process_forum():
@@ -88,6 +92,7 @@ def process_forum():
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
+            # Sadece en yeni 5 konuya bak (Eski konulara dönmesin)
             threads = page.locator('div.structItem-title a').evaluate_all(
                 "elements => elements.slice(0, 5).map(e => ({title: e.innerText, href: e.getAttribute('href')}))"
             )
@@ -127,11 +132,10 @@ def process_forum():
                         card_identity = "".join(re.findall(r'\d+', content))
                         card_hash = hashlib.md5(card_identity.encode('utf-8')).hexdigest()
 
-                        # Veritabanı Kontrolü (Hata olursa Telegram'a yazma, sadece loga yaz)
+                        # Veritabanı Kontrolü
                         try:
                             res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
                             if len(res.rows) == 0:
-                                # Kaydetmeyi dene
                                 db.execute("INSERT INTO sent_cards (card_hash) VALUES (?)", [card_hash])
                                 msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
                                 send_telegram(msg)
