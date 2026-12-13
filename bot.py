@@ -38,27 +38,39 @@ def process_forum():
     print("[*] Tarayıcı başlatılıyor...", flush=True)
     
     with sync_playwright() as p:
-        # Tarayıcıyı tamamen gizli ve hızlı başlat
-        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-blink-features=AutomationControlled"])
-        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        page = context.new_page()
-        
-        # Resim ve reklamları engelle (Böylece takılmaz ve çok hızlı açılır)
-        page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
-
         try:
+            # En hafif Chrome ayarları
+            browser = p.chromium.launch(
+                headless=True, 
+                timeout=30000, 
+                args=[
+                    "--no-sandbox", 
+                    "--disable-dev-shm-usage", 
+                    "--disable-gpu",
+                    "--single-process",
+                    "--no-zygote",
+                    "--disable-blink-features=AutomationControlled"
+                ]
+            )
+            print("[+] Tarayıcı açıldı.", flush=True)
+            
+            context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
+            page = context.new_page()
+            
+            # Resim, video, font ve css engelle (İnanılmaz hızlandırır)
+            page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
+
             print("[*] Giriş yapılıyor...", flush=True)
-            page.goto(f"{BASE_URL}/login/", timeout=30000)
+            page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
             page.fill('input[name="login"]', FORUM_USER)
             page.fill('input[name="password"]', FORUM_PASS)
             page.keyboard.press("Enter")
             time.sleep(3) # Giriş yapmasını bekle
 
             print("[*] Konu listesi kontrol ediliyor...", flush=True)
-            page.goto(TARGET_URL, timeout=30000)
-            time.sleep(2)
+            page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
+            time.sleep(1.5)
 
-            # Sayfadaki tüm konu başlıklarının linklerini al
             links = page.locator('div.structItem-title a').all()
             
             for link in links:
@@ -66,30 +78,29 @@ def process_forum():
                     title = link.inner_text().strip()
                     href = link.get_attribute('href')
                     
-                    # Kuralları, rehberleri ve eski konuları direkt atla
                     if not href or "Rules" in title or "MUST READ" in title: continue
                     full_url = BASE_URL + href if href.startswith('/') else href
                     if full_url in seen_posts: continue
                         
-                    print(f"[*] YENI KONU BULUNDU: {title}", flush=True)
-                    page.goto(full_url, timeout=30000)
-                    time.sleep(1.5)
+                    print(f"[*] Yeni Konu: {title}", flush=True)
+                    page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
+                    time.sleep(1) 
                     
-                    # OTURUM KONTROLÜ
+                    # Oturum kontrolü
                     if "Your name or email address" in page.content():
-                        print("[-] Oturum düştü, tekrar giriş yapılıyor...", flush=True)
-                        page.goto(f"{BASE_URL}/login/", timeout=30000)
+                        print("[-] Oturum düştü, yeniden giriliyor...", flush=True)
+                        page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
                         page.fill('input[name="login"]', FORUM_USER)
                         page.fill('input[name="password"]', FORUM_PASS)
                         page.keyboard.press("Enter")
                         time.sleep(3)
-                        page.goto(full_url, timeout=30000)
-                        time.sleep(1.5)
+                        page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
+                        time.sleep(1)
 
-                    # TÜM SAYFADAKİ YAZIYI AL (İçerik bulma hatalarını sıfırlar)
+                    # Sayfadaki tüm yazıyı çek
                     page_text = page.locator("body").inner_text(timeout=5000)
                     
-                    # Regex ile sadece kart bilgisi olan satırları çek
+                    # Sadece kart bilgilerini ayıkla
                     lines = page_text.split('\n')
                     card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp|BIN|Full Name|Address|Zip|SSN)', l, re.I)]
                     
@@ -97,23 +108,22 @@ def process_forum():
                         content = "\n".join(card_lines)[:1500]
                         msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content)}</pre>"
                         send_telegram(msg)
-                        print(f"    -> Telegram'a Gönderildi (Kart Bulundu)", flush=True)
+                        print(f"    -> Telegram'a Gönderildi", flush=True)
                     else:
                         print(f"    -> Kart yok (Atlandı).", flush=True)
                     
-                    # Hafızaya ekle ki bir daha girmesin
+                    # Hafızaya ekle
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                     
-                    # Telegram banlanmamak için hafif bekle
-                    time.sleep(2)
+                    time.sleep(1) # Konular arası minimum bekleme
                     
                 except Exception as e:
                     print(f"    -> Konu Hatası: {e}", flush=True)
                     seen_posts.append(full_url) 
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
             
-            print("[*] Tarama bitti. Yeni konu yok.", flush=True)
+            print("[*] Tarama bitti.", flush=True)
         except Exception as e:
             print(f"[!] Genel Hata: {e}", flush=True)
         finally:
@@ -134,5 +144,5 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[!] Döngü Hatası: {e}", flush=True)
         
-        # Bekleme süresi 15 saniyeye düşürüldü (Çok daha hızlı yakalar)
-        time.sleep(15)
+        # 10 saniyede bir kontrol et
+        time.sleep(10)
