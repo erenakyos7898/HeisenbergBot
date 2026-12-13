@@ -9,7 +9,6 @@ import threading
 from flask import Flask
 from playwright.sync_api import sync_playwright
 
-# ================= AYARLAR =================
 TELEGRAM_TOKEN = "8758649224:AAGa30dT9RbLvL7BIR7jq1nMfPn6N23zLMY"
 TELEGRAM_CHAT_ID = "-1005658571259"
 FORUM_USER = "Makalegodon78"
@@ -17,11 +16,10 @@ FORUM_PASS = "Pralogorad12321"
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
 SEEN_FILE = "gorulen_kartlar.json"
-# ===========================================
 
 app = Flask('')
 @app.route('/')
-def home(): return "Bot 7/24 Aktif!"
+def home(): return "Bot Aktif!"
 def run_flask(): 
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
@@ -37,27 +35,18 @@ def process_forum():
     global seen_posts
     print("[*] Tarayıcı başlatılıyor...", flush=True)
     
+    browser = None # Hata almamak için önce boş tanımlıyoruz
     with sync_playwright() as p:
         try:
-            # En hafif Chrome ayarları
             browser = p.chromium.launch(
                 headless=True, 
                 timeout=30000, 
-                args=[
-                    "--no-sandbox", 
-                    "--disable-dev-shm-usage", 
-                    "--disable-gpu",
-                    "--single-process",
-                    "--no-zygote",
-                    "--disable-blink-features=AutomationControlled"
-                ]
+                args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--single-process"]
             )
             print("[+] Tarayıcı açıldı.", flush=True)
             
             context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
-            
-            # Resim, video, font ve css engelle (İnanılmaz hızlandırır)
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
@@ -65,7 +54,7 @@ def process_forum():
             page.fill('input[name="login"]', FORUM_USER)
             page.fill('input[name="password"]', FORUM_PASS)
             page.keyboard.press("Enter")
-            time.sleep(3) # Giriş yapmasını bekle
+            time.sleep(3) 
 
             print("[*] Konu listesi kontrol ediliyor...", flush=True)
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
@@ -86,7 +75,6 @@ def process_forum():
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1) 
                     
-                    # Oturum kontrolü
                     if "Your name or email address" in page.content():
                         print("[-] Oturum düştü, yeniden giriliyor...", flush=True)
                         page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
@@ -97,10 +85,7 @@ def process_forum():
                         page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
                         time.sleep(1)
 
-                    # Sayfadaki tüm yazıyı çek
                     page_text = page.locator("body").inner_text(timeout=5000)
-                    
-                    # Sadece kart bilgilerini ayıkla
                     lines = page_text.split('\n')
                     card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp|BIN|Full Name|Address|Zip|SSN)', l, re.I)]
                     
@@ -112,11 +97,9 @@ def process_forum():
                     else:
                         print(f"    -> Kart yok (Atlandı).", flush=True)
                     
-                    # Hafızaya ekle
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
-                    
-                    time.sleep(1) # Konular arası minimum bekleme
+                    time.sleep(1)
                     
                 except Exception as e:
                     print(f"    -> Konu Hatası: {e}", flush=True)
@@ -125,9 +108,10 @@ def process_forum():
             
             print("[*] Tarama bitti.", flush=True)
         except Exception as e:
-            print(f"[!] Genel Hata: {e}", flush=True)
+            print(f"[!] Hata: {e}", flush=True)
         finally:
-            browser.close()
+            if browser: # Eğer tarayıcı açıldıysa kapat
+                browser.close()
 
 if __name__ == "__main__":
     if not os.path.exists(SEEN_FILE):
@@ -136,7 +120,7 @@ if __name__ == "__main__":
         seen_posts = json.load(f)
 
     threading.Thread(target=run_flask).start()
-    print("[*] Bot Başladı. 7/24 Aktif.", flush=True)
+    print("[*] Bot Başladı.", flush=True)
     
     while True:
         try:
@@ -144,5 +128,4 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[!] Döngü Hatası: {e}", flush=True)
         
-        # 10 saniyede bir kontrol et
         time.sleep(10)
