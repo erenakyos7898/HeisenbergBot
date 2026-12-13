@@ -6,6 +6,7 @@ import re
 import html
 import requests
 import threading
+import libsql_client
 from flask import Flask
 from playwright.sync_api import sync_playwright
 
@@ -16,7 +17,6 @@ FORUM_USER = "Makalegodon78"
 FORUM_PASS = "Pralogorad12321"
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
-SEEN_FILE = "gorulen_kartlar.json"
 # ===========================================
 
 app = Flask('')
@@ -26,6 +26,18 @@ def run_flask():
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
 
+# Turso Veritabanı Bağlantısı
+TURSO_URL = os.environ.get("TURSO_DATABASE_URL")
+TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN")
+db = None
+if TURSO_URL and TURSO_TOKEN:
+    try:
+        db = libsql_client.create_client(url=TURSO_URL, auth_token=TURSO_TOKEN)
+        db.execute("CREATE TABLE IF NOT EXISTS seen_cards (card_hash TEXT PRIMARY KEY)")
+        print("[*] Turso Veritabanı Bağlantısı Başarılı.", flush=True)
+    except Exception as e:
+        print(f"[!] Turso Bağlantı Hatası: {e}", flush=True)
+
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
@@ -34,9 +46,7 @@ def send_telegram(message):
         print(f"[!] Telegram Hatası: {e}", flush=True)
 
 def process_forum():
-    global seen_posts
     print("[*] Tarayıcı başlatılıyor...", flush=True)
-    
     browser = None
     with sync_playwright() as p:
         try:
@@ -46,9 +56,8 @@ def process_forum():
                 args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--single-process"]
             )
             
-            context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
-            
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
@@ -61,7 +70,6 @@ def process_forum():
 
             if "Your name or email address" in page.content() or "/login/" in page.url:
                 print("[!] Giriş yapılamadı!", flush=True)
-                send_telegram("❌ Bot foruma giriş yapamadı!")
                 browser.close()
                 return
 
@@ -69,14 +77,12 @@ def process_forum():
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
-            # SADECE EN YENİ 5 KONUYU AL (Eski konularla uğraşmaması için)
+            # SADECE EN YENİ 5 KONUYA BAK
             threads = page.locator('div.structItem-title a').evaluate_all(
                 "elements => elements.slice(0, 5).map(e => ({title: e.innerText, href: e.getAttribute('href')}))"
             )
-            
-            # En yeniden en eskiye doğru işlemesi için ters çevir
-            threads.reverse()
-            
+            threads.reverse() # En eskiden en yeniye doğru sırala
+
             for thread in threads:
                 try:
                     title = thread['title'].strip()
@@ -84,29 +90,21 @@ def process_forum():
                     
                     if not href or "Rules" in title or "MUST READ" in title: continue
                     full_url = BASE_URL + href if href.startswith('/') else href
-                    if full_url in seen_posts: continue
                         
-                    print(f"[*] Yeni Konu: {title}", flush=True)
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1.5) 
-                    
-                    if "Your name or email address" in page.content():
-                        seen_posts.append(full_url) 
-                        with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
-                        continue
 
                     card_content = ""
                     try:
                         element = page.locator("div.bbWrapper").first
                         if element.count() > 0:
                             card_content = element.inner_text(timeout=3000).strip()
-                    except:
-                        pass
+                    except: pass
                     
                     if not card_content:
                         card_content = page.locator("body").inner_text(timeout=5000)
 
-                    # SADECE FORMAT ARAMA (Kelime aramaz)
+                    # Sadece kart formatlarını al
                     is_card = False
                     if re.search(r'\d{13,19}', card_content): is_card = True 
                     if re.search(r'\d+\|\d+\|\d+', card_content): is_card = True 
@@ -117,36 +115,45 @@ def process_forum():
                         card_lines = [l.strip() for l in lines if re.search(r'\d{4,}', l) or "CVV" in l.upper() or "Card" in l]
                         content = "\n".join(card_lines) if card_lines else card_content
                         
-                        msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
-                        send_telegram(msg)
-                        print(f"    -> Telegram'a Gönderildi", flush=True)
-                    
-                    seen_posts.append(full_url)
-                    with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                        # KARTIN BENZERSİZLİĞİNİ KONTROL ET (HASH)
+                        # Sadece sayıları alarak bir kimlik oluşturuyoruz
+                        card_identity = "".join(re.findall(r'\d+', content))
+                        card_hash = str(hash(card_identity)) 
+
+                        is_already_sent = False
+                        if db:
+                            try:
+                                res = db.execute(f"SELECT card_hash FROM seen_cards WHERE card_hash = '{card_hash}'")
+                                if len(res.rows) > 0:
+                                    is_already_sent = True
+                                    print(f"[-] Kart zaten gönderilmiş (Veritabanında var).", flush=True)
+                            except Exception as e:
+                                print(f"[!] DB Hatası: {e}", flush=True)
+
+                        if not is_already_sent:
+                            msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
+                            send_telegram(msg)
+                            print(f"[+] YENİ Kart Gönderildi: {title}", flush=True)
+                            
+                            if db:
+                                try:
+                                    db.execute(f"INSERT OR IGNORE INTO seen_cards (card_hash) VALUES ('{card_hash}')")
+                                except: pass
                     
                     page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1)
                     
                 except Exception as e:
                     print(f"    -> Konu Hatası: {e}", flush=True)
-                    seen_posts.append(full_url) 
-                    with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
                     try: page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     except: pass
             
-            print("[*] Tarama bitti.", flush=True)
         except Exception as e:
             print(f"[!] Hata: {e}", flush=True)
         finally:
-            if browser:
-                browser.close()
+            if browser: browser.close()
 
 if __name__ == "__main__":
-    if not os.path.exists(SEEN_FILE):
-        with open(SEEN_FILE, 'w') as f: json.dump([], f)
-    with open(SEEN_FILE, 'r') as f: 
-        seen_posts = json.load(f)
-
     threading.Thread(target=run_flask).start()
     print("[*] Bot Başladı.", flush=True)
     
@@ -156,4 +163,4 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[!] Döngü Hatası: {e}", flush=True)
         
-        time.sleep(10)
+        time.sleep(15)
