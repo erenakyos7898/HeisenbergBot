@@ -69,12 +69,15 @@ def process_forum():
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
-            links = page.locator('div.structItem-title a').all()
+            # LINKLERİ METİN OLARAK HAFIZAYA AL (Timeout hatasını çözer)
+            threads = page.locator('div.structItem-title a').evaluate_all(
+                "elements => elements.map(e => ({title: e.innerText, href: e.getAttribute('href')}))"
+            )
             
-            for link in links:
+            for thread in threads:
                 try:
-                    title = link.inner_text().strip()
-                    href = link.get_attribute('href')
+                    title = thread['title'].strip()
+                    href = thread['href']
                     
                     if not href or "Rules" in title or "MUST READ" in title: continue
                     full_url = BASE_URL + href if href.startswith('/') else href
@@ -82,7 +85,7 @@ def process_forum():
                         
                     print(f"[*] Yeni Konu: {title}", flush=True)
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
-                    time.sleep(1.5)
+                    time.sleep(1.5) 
                     
                     if "Your name or email address" in page.content():
                         seen_posts.append(full_url) 
@@ -100,33 +103,37 @@ def process_forum():
                     if not card_content:
                         card_content = page.locator("body").inner_text(timeout=5000)
 
-                    # GELİŞMİŞ KART YAKALAMA (Kelime aramaz, format arar)
-                    # 13-19 haneli sayı VEYA | işaretiyle ayrılmış kart formatı VEYA klasik kelimeler
+                    # KELİME ARAMAYI BIRAKTIK, SADECE FORMAT ARAMA
                     is_card = False
-                    if re.search(r'\d{13,19}', card_content): is_card = True
-                    if re.search(r'\d+\|\d+\|\d+', card_content): is_card = True
+                    if re.search(r'\d{13,19}', card_content): is_card = True # 13-19 haneli sayı
+                    if re.search(r'\d+\|\d+\|\d+', card_content): is_card = True # | ile ayrılmış kart
                     if re.search(r'(CardNum|CVV|CardExp)', card_content, re.I): is_card = True
 
                     if is_card:
-                        # Sadece kartın olduğu satırları al (sayfadaki gereksiz yazıları temizle)
+                        # Sayfadaki çer çöpü temizle, sadece kart satırlarını al
                         lines = card_content.split('\n')
-                        card_lines = [l.strip() for l in lines if re.search(r'\d{5,}', l) or "CVV" in l.upper() or "Card" in l]
+                        card_lines = [l.strip() for l in lines if re.search(r'\d{4,}', l) or "CVV" in l.upper() or "Card" in l]
                         content = "\n".join(card_lines) if card_lines else card_content
                         
                         msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
                         send_telegram(msg)
                         print(f"    -> Telegram'a Gönderildi", flush=True)
-                    else:
-                        print(f"    -> Kart bulunamadı (Atlandı).", flush=True)
                     
+                    # Hafızaya ekle
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                    
+                    # Listeye geri dön
+                    page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1)
                     
                 except Exception as e:
                     print(f"    -> Konu Hatası: {e}", flush=True)
                     seen_posts.append(full_url) 
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                    # Hata olsa bile listeye geri dönmeye çalış
+                    try: page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
+                    except: pass
             
             print("[*] Tarama bitti.", flush=True)
         except Exception as e:
