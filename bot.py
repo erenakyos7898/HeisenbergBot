@@ -6,6 +6,7 @@ import re
 import html
 import requests
 import threading
+import hashlib
 import libsql_client
 from flask import Flask
 from playwright.sync_api import sync_playwright
@@ -26,7 +27,7 @@ def run_flask():
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
 
-# Turso Veritabanı Bağlantısı (KALICI HAFIZA)
+# Turso Veritabanı Bağlantısı
 db = None
 try:
     db_url = os.environ.get("TURSO_DATABASE_URL")
@@ -34,18 +35,26 @@ try:
     if db_url and db_token:
         db = libsql_client.create_client_sync(url=db_url, auth_token=db_token)
         db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
-        print("[+] Turso Veritabanına bağlanıldı. Kalıcı hafıza aktif.", flush=True)
+        print("[+] Turso Veritabanına başarıyla bağlanıldı. Kalıcı hafıza AKTİF.", flush=True)
+    else:
+        print("[!] TURSO URL veya TOKEN eksik! Veritabanı bağlantısı yok, bot çalışmayacak.", flush=True)
 except Exception as e:
-    print(f"[!] Veritabanı Bağlantı Hatası (Kartlar tekrar edebilir!): {e}", flush=True)
+    print(f"[!] Veritabanı Bağlantı Hatası: {e}", flush=True)
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=10)
+        res = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=10)
+        return res.json().get('ok', False)
     except Exception as e:
         print(f"[!] Telegram Hatası: {e}", flush=True)
+        return False
 
 def process_forum():
+    if not db:
+        print("[!] Veritabanı yok. İşlem iptal edildi.", flush=True)
+        return
+
     print("[*] Tarayıcı başlatılıyor...", flush=True)
     browser = None
     with sync_playwright() as p:
@@ -58,7 +67,6 @@ def process_forum():
             
             context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
-            # Resim ve reklamları engelle
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
@@ -112,36 +120,35 @@ def process_forum():
                     if re.search(r'(CardNum|CVV|CardExp)', card_content, re.I): is_card = True
 
                     if is_card:
-                        # Sadece kart bilgisi içeren satırları al
                         lines = card_content.split('\n')
                         card_lines = [l.strip() for l in lines if re.search(r'\d{4,}', l) or "CVV" in l.upper() or "Card" in l]
                         content = "\n".join(card_lines) if card_lines else card_content
                         
-                        # KARTIN BENZERSİZ KİMLİĞİNİ OLUŞTUR (Sadece sayıları al)
+                        # KARTIN BENZERSİZ KİMLİĞİNİ OLUŞTUR (Sadece sayılar)
                         card_identity = "".join(re.findall(r'\d+', content))
-                        card_hash = str(hash(card_identity)) 
+                        
+                        # MD5 HASH KULLANIYORUZ (Değişmez, kalıcı)
+                        card_hash = hashlib.md5(card_identity.encode('utf-8')).hexdigest()
 
                         # VERİTABANINDAN KONTROL ET
                         is_already_sent = False
-                        if db:
-                            try:
-                                res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
-                                if len(res.rows) > 0:
-                                    is_already_sent = True
-                                    print(f"[-] Bu kart zaten atılmış, atlanıyor.", flush=True)
-                            except Exception as e:
-                                print(f"[!] DB Sorgu Hatası: {e}", flush=True)
+                        try:
+                            res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
+                            if len(res.rows) > 0:
+                                is_already_sent = True
+                                print(f"[-] Kart zaten atılmış (Veritabanında var). Atlanıyor.", flush=True)
+                        except Exception as e:
+                            print(f"[!] DB Sorgu Hatası: {e}", flush=True)
 
                         if not is_already_sent:
                             msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
-                            send_telegram(msg)
-                            print(f"[+] YENİ Kart Gönderildi: {title}", flush=True)
-                            
-                            # VERİTABANINA KAYDET (Bir daha atmasın diye)
-                            if db:
+                            if send_telegram(msg):
+                                print(f"[+] YENİ Kart Gönderildi: {title}", flush=True)
                                 try:
                                     db.execute("INSERT OR IGNORE INTO sent_cards (card_hash) VALUES (?)", [card_hash])
-                                except: pass
+                                    print(f"    -> Kart veritabanına kaydedildi.", flush=True)
+                                except Exception as e:
+                                    print(f"[!] DB Kayıt Hatası: {e}", flush=True)
                     
                     page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1)
@@ -151,6 +158,7 @@ def process_forum():
                     try: page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     except: pass
             
+            print("[*] Tarama bitti.", flush=True)
         except Exception as e:
             print(f"[!] Hata: {e}", flush=True)
         finally:
