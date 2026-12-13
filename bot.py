@@ -9,6 +9,7 @@ import threading
 from flask import Flask
 from playwright.sync_api import sync_playwright
 
+# ================= AYARLAR =================
 TELEGRAM_TOKEN = "8758649224:AAGa30dT9RbLvL7BIR7jq1nMfPn6N23zLMY"
 TELEGRAM_CHAT_ID = "-1005658571259"
 FORUM_USER = "Makalegodon78"
@@ -16,10 +17,11 @@ FORUM_PASS = "Pralogorad12321"
 BASE_URL = "https://altenens.is"
 TARGET_URL = "https://altenens.is/forums/accounts-and-database-dumps.45/"
 SEEN_FILE = "gorulen_kartlar.json"
+# ===========================================
 
 app = Flask('')
 @app.route('/')
-def home(): return "Bot Aktif!"
+def home(): return "Bot 7/24 Aktif!"
 def run_flask(): 
     port = int(os.environ.get("PORT", 10000))
     app.run(host='0.0.0.0', port=port)
@@ -35,7 +37,7 @@ def process_forum():
     global seen_posts
     print("[*] Tarayıcı başlatılıyor...", flush=True)
     
-    browser = None # Hata almamak için önce boş tanımlıyoruz
+    browser = None
     with sync_playwright() as p:
         try:
             browser = p.chromium.launch(
@@ -43,19 +45,32 @@ def process_forum():
                 timeout=30000, 
                 args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--single-process"]
             )
-            print("[+] Tarayıcı açıldı.", flush=True)
             
-            context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36")
+            context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             page = context.new_page()
+            
+            # Resim ve reklamları engelle (Hız için)
             page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font", "stylesheet"] else route.continue_())
 
             print("[*] Giriş yapılıyor...", flush=True)
             page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
             page.fill('input[name="login"]', FORUM_USER)
             page.fill('input[name="password"]', FORUM_PASS)
-            page.keyboard.press("Enter")
-            time.sleep(3) 
+            try:
+                page.click('button:has-text("Log in")', timeout=3000)
+            except:
+                page.keyboard.press("Enter")
+            
+            time.sleep(4) # Giriş yapması için bekle
 
+            # GİRİŞ KONTROLÜ
+            if "Your name or email address" in page.content() or "/login/" in page.url:
+                print("[!] Giriş yapılamadı! (Şifre yanlış veya Cloudflare engeli)", flush=True)
+                send_telegram("❌ Bot foruma giriş yapamadı! Lütfen şifreyi veya siteyi kontrol edin.")
+                browser.close()
+                return
+
+            print("[+] Giriş Başarılı.", flush=True)
             print("[*] Konu listesi kontrol ediliyor...", flush=True)
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
@@ -75,19 +90,19 @@ def process_forum():
                     page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1) 
                     
+                    # Konu içinde oturum düştüyse atla
                     if "Your name or email address" in page.content():
-                        print("[-] Oturum düştü, yeniden giriliyor...", flush=True)
-                        page.goto(f"{BASE_URL}/login/", timeout=30000, wait_until="domcontentloaded")
-                        page.fill('input[name="login"]', FORUM_USER)
-                        page.fill('input[name="password"]', FORUM_PASS)
-                        page.keyboard.press("Enter")
-                        time.sleep(3)
-                        page.goto(full_url, timeout=30000, wait_until="domcontentloaded")
-                        time.sleep(1)
+                        print("[-] Konu içinde oturum düştü. Atlanıyor.", flush=True)
+                        seen_posts.append(full_url) 
+                        with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                        continue
 
+                    # Sayfadaki tüm yazıyı al
                     page_text = page.locator("body").inner_text(timeout=5000)
+                    
+                    # SADECE KART TERİMLERİNİ ARA (Address ve Zip çıkarıldı)
                     lines = page_text.split('\n')
-                    card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp|BIN|Full Name|Address|Zip|SSN)', l, re.I)]
+                    card_lines = [l.strip() for l in lines if re.search(r'(CardNum|CardExp|CVV|Exp:|SSN|Full Name)', l, re.I)]
                     
                     if card_lines:
                         content = "\n".join(card_lines)[:1500]
@@ -95,10 +110,12 @@ def process_forum():
                         send_telegram(msg)
                         print(f"    -> Telegram'a Gönderildi", flush=True)
                     else:
-                        print(f"    -> Kart yok (Atlandı).", flush=True)
+                        print(f"    -> Kart bilgisi bulunamadı (Atlandı).", flush=True)
                     
+                    # Hafızaya ekle
                     seen_posts.append(full_url)
                     with open(SEEN_FILE, 'w') as f: json.dump(seen_posts, f)
+                    
                     time.sleep(1)
                     
                 except Exception as e:
@@ -108,9 +125,9 @@ def process_forum():
             
             print("[*] Tarama bitti.", flush=True)
         except Exception as e:
-            print(f"[!] Hata: {e}", flush=True)
+            print(f"[!] Genel Hata: {e}", flush=True)
         finally:
-            if browser: # Eğer tarayıcı açıldıysa kapat
+            if browser:
                 browser.close()
 
 if __name__ == "__main__":
@@ -120,7 +137,7 @@ if __name__ == "__main__":
         seen_posts = json.load(f)
 
     threading.Thread(target=run_flask).start()
-    print("[*] Bot Başladı.", flush=True)
+    print("[*] Bot Başladı. 7/24 Aktif.", flush=True)
     
     while True:
         try:
