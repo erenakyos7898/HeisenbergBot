@@ -34,25 +34,28 @@ def send_telegram(message):
     except Exception as e:
         print(f"[!] Telegram Hatası: {e}", flush=True)
 
-# Turso Veritabanı Bağlantısı
+# Turso Veritabanı Bağlantısı ve Test
 db = None
+print("[*] Veritabanına bağlanılıyor...", flush=True)
 try:
     db_url = os.environ.get("TURSO_DATABASE_URL")
     db_token = os.environ.get("TURSO_AUTH_TOKEN")
-    if db_url and db_token:
-        db = libsql_client.create_client_sync(url=db_url, auth_token=db_token)
-        # Tabloyu zorla oluştur
-        db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
-        print("[+] Turso Veritabanı bağlandı ve tablo kontrol edildi.", flush=True)
-    else:
-        print("[!] TURSO URL veya TOKEN eksik!", flush=True)
+    
+    if not db_url or not db_token:
+        raise Exception("Render'da TURSO_DATABASE_URL veya TURSO_AUTH_TOKEN eksik!")
+
+    db = libsql_client.create_client_sync(url=db_url, auth_token=db_token)
+    # Bağlantıyı test et
+    db.execute("CREATE TABLE IF NOT EXISTS sent_cards (card_hash TEXT PRIMARY KEY)")
+    print("[+] Turso Veritabanı bağlantısı BAŞARILI. Tablo hazır.", flush=True)
+    send_telegram("✅ Bot başlatıldı. Veritabanı bağlantısı başarılı, kalıcı hafıza aktif.")
 except Exception as e:
     print(f"[!] Veritabanı Hatası: {e}", flush=True)
-    send_telegram(f"❌ Veritabanı Hatası: {e}")
+    send_telegram(f"❌ Veritabanı Hatası! Bot çalışmayacak. Lütfen Render'daki Environment (Token/URL) bilgilerini kontrol et.\n\nHata: {e}")
+    db = None
 
 def process_forum():
     if not db:
-        print("[!] Veritabanı yok, işlem yapılamaz.", flush=True)
         return
 
     print("[*] Tarayıcı başlatılıyor...", flush=True)
@@ -85,7 +88,6 @@ def process_forum():
             page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
             time.sleep(1.5)
 
-            # Sadece en yeni 5 konuya bak
             threads = page.locator('div.structItem-title a').evaluate_all(
                 "elements => elements.slice(0, 5).map(e => ({title: e.innerText, href: e.getAttribute('href')}))"
             )
@@ -122,32 +124,22 @@ def process_forum():
                         card_lines = [l.strip() for l in lines if re.search(r'\d{4,}', l) or "CVV" in l.upper() or "Card" in l]
                         content = "\n".join(card_lines) if card_lines else card_content
                         
-                        # Hash oluştur
                         card_identity = "".join(re.findall(r'\d+', content))
                         card_hash = hashlib.md5(card_identity.encode('utf-8')).hexdigest()
 
-                        # Veritabanı Kontrolü
-                        is_already_sent = False
+                        # Veritabanı Kontrolü (Hata olursa Telegram'a yazma, sadece loga yaz)
                         try:
                             res = db.execute("SELECT card_hash FROM sent_cards WHERE card_hash = ?", [card_hash])
-                            if len(res.rows) > 0:
-                                is_already_sent = True
-                        except Exception as e:
-                            print(f"[!] DB Sorgu Hatası: {e}", flush=True)
-                            # Tablo yoksa veya hata varsa mesajı atmasını engelle
-                            continue 
-
-                        if not is_already_sent:
-                            # Kaydetmeyi dene
-                            try:
+                            if len(res.rows) == 0:
+                                # Kaydetmeyi dene
                                 db.execute("INSERT INTO sent_cards (card_hash) VALUES (?)", [card_hash])
-                                # Kayıt başarılıysa Telegram'a at
                                 msg = f"💳 <b>Card</b>\n\n<pre>{html.escape(content[:1500])}</pre>"
                                 send_telegram(msg)
                                 print(f"[+] YENİ Kart Gönderildi ve Kaydedildi: {title}", flush=True)
-                            except Exception as e:
-                                # Eğer kaydedemezse mesajı GÖNDERME (Spam engeli)
-                                print(f"[!] DB Kayıt Başarısız, mesaj gönderilmedi: {e}", flush=True)
+                            else:
+                                print(f"[-] Kart zaten gönderilmiş. Atlanıyor.", flush=True)
+                        except Exception as e:
+                            print(f"[!] Veritabanı İşlem Hatası: {e}", flush=True)
                     
                     page.goto(TARGET_URL, timeout=30000, wait_until="domcontentloaded")
                     time.sleep(1)
@@ -164,12 +156,14 @@ def process_forum():
 
 if __name__ == "__main__":
     threading.Thread(target=run_flask).start()
-    print("[*] Bot Başladı.", flush=True)
     
-    while True:
-        try:
-            process_forum()
-        except Exception as e:
-            print(f"[!] Döngü Hatası: {e}", flush=True)
-        
-        time.sleep(15)
+    if db:
+        print("[*] Bot Başladı.", flush=True)
+        while True:
+            try:
+                process_forum()
+            except Exception as e:
+                print(f"[!] Döngü Hatası: {e}", flush=True)
+            time.sleep(15)
+    else:
+        print("[!] Veritabanı bağlantısı yok. Bot beklemede.", flush=True)
